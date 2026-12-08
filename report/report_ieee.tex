@@ -1,0 +1,253 @@
+% IF5152 Computer Vision — Proyek Akhir Individu (Kartu K05)
+% Compile lokal: `cd report && tectonic report_ieee.tex` (figures/ = gambar hasil Colab, tables/ = hasil make_tables.py).
+% Semua angka tabel berasal dari metrics.csv melalui make_tables.py. Angka di teks yang berasal dari
+% figures/tables/*.csv lain diberi komentar "% sumber: ..." agar mudah dicek.
+\documentclass[conference]{IEEEtran}
+\usepackage[bahasa]{babel}
+\usepackage[T1]{fontenc}
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figures/}}
+\renewcommand{\IEEEkeywordsname}{Kata kunci}
+\addto\captionsbahasa{\renewcommand{\abstractname}{Abstrak}\renewcommand{\refname}{Referensi}}
+\setlength{\emergencystretch}{2em}
+\newcommand{\pp}{\,pp}
+
+\begin{document}
+
+\title{Transfer Learning ResNet-18 Beku pada Data Terbatas dan Gangguan Visual: Pengaruh Augmentasi Blur dan Rotasi pada CIFAR-10}
+
+\author{\IEEEauthorblockN{Hanif Kalyana Aditya}
+\IEEEauthorblockA{NIM 13523041 -- Kartu K05\\
+Teknik Informatika, Institut Teknologi Bandung\\
+IF5152 Visi Komputer, Semester 1 2026/2027}}
+
+\maketitle
+
+\begin{abstract}
+Transfer learning dengan backbone beku adalah cara hemat komputasi untuk klasifikasi citra pada data terbatas, tetapi ketahanannya terhadap gangguan visual jarang diukur dengan protokol yang terkendali. Laporan ini mengevaluasi ResNet-18 pretrained ImageNet yang dibekukan; hanya sebuah linear head yang dilatih di atas fitur 512 dimensi dari citra CIFAR-10 yang di-resize ke 160$\times$160. Empat kondisi dibandingkan, yaitu 250 atau 1000 citra latih, masing-masing tanpa dan dengan augmentasi offline blur dan rotasi, pada tiga seed (12 run). Setiap checkpoint dievaluasi pada test bersih dan enam gangguan sintetis: kecerahan, blur, dan rotasi pada dua tingkat. Menambah data dari 250 ke 1000 citra menaikkan macro-F1 test bersih sebesar 5.68\pp{} secara konsisten pada ketiga seed. Augmentasi sedikit menurunkan macro-F1 bersih ($-0.62$ dan $-0.94$\pp) tetapi sangat meningkatkan ketahanan terhadap rotasi (+10.83 hingga +19.40\pp), termasuk rotasi 20$^\circ$ yang berada di luar rentang augmentasi. Manfaat terhadap blur kecil, dan manfaat itu tidak berpindah ke gangguan kecerahan. Tanpa augmentasi, rotasi membuat prediksi menumpuk pada satu kelas. Seluruh hasil dapat dihitung ulang dari cache fitur, checkpoint, dan manifest.
+\end{abstract}
+
+\begin{IEEEkeywords}
+transfer learning, ResNet-18, data terbatas, augmentasi data, ketahanan terhadap gangguan, CIFAR-10
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Pendahuluan}
+Model yang dilatih pada ImageNet sering dipakai ulang untuk tugas lain dengan data berlabel yang sedikit. Varian paling murah adalah memakai backbone sebagai ekstraktor fitur beku dan hanya melatih classifier linear di atasnya. Dua pertanyaan praktis muncul dalam skenario ini: seberapa besar kerugian bila data latih dipangkas, dan apakah augmentasi sederhana pada data latih dapat membuat model lebih tahan terhadap gangguan visual saat pengujian.
+
+Laporan ini menjawab kedua pertanyaan tersebut dengan protokol tetap yang dapat diaudit. Kontribusinya adalah:
+(1) pipeline transfer learning dengan split, augmentasi, dan cache fitur yang deterministik dan tercatat dalam manifest;
+(2) perbandingan fair empat kondisi (E1--E4) pada tiga seed dengan bobot awal head yang identik;
+(3) evaluasi pada tujuh kondisi test beserta analisis konsistensi antar-seed dan analisis kesalahan.
+Sesuai kartu K05, backbone yang dipakai adalah ResNet-18, resolusi masukan 160$\times$160, dan augmentasi training berupa blur dan rotasi.
+
+%=====================================================================
+\section{Studi Terkait}
+\textit{Transfer learning.} Pan dan Yang~\cite{pan2010survey} menyusun taksonomi transfer learning. Skenario laporan ini termasuk transfer induktif: domain sumber (ImageNet~\cite{deng2009imagenet}) dan tugas target (CIFAR-10~\cite{krizhevsky2009learning}) berbeda, tetapi label target tersedia. DeCAF~\cite{donahue2014decaf} dan Razavian dkk.~\cite{razavian2014cnn} menunjukkan bahwa aktivasi CNN pretrained yang dipakai apa adanya, ditambah classifier linear, sudah menjadi baseline yang kuat untuk banyak tugas pengenalan. Yosinski dkk.~\cite{yosinski2014transferable} menunjukkan bahwa fitur lapisan akhir makin spesifik terhadap tugas sumber, sehingga transferabilitas menurun ketika tugas target berbeda jauh. Kornblith dkk.~\cite{kornblith2019better} menemukan korelasi kuat antara akurasi ImageNet dan kinerja transfer, baik untuk fitur tetap maupun fine-tuning. Laporan ini memakai ResNet~\cite{he2016deep}, yang residual connection-nya memungkinkan jaringan dalam dilatih secara stabil.
+
+\textit{Ketahanan terhadap gangguan.} Dodge dan Karam~\cite{dodge2016understanding} menunjukkan bahwa blur dan noise menurunkan akurasi classifier CNN secara tajam, sedangkan perubahan kontras lebih ringan dampaknya. Hendrycks dan Dietterich~\cite{hendrycks2019benchmarking} membakukan evaluasi ketahanan dengan 15 jenis gangguan pada lima tingkat dan mengukur penurunan kinerja relatif terhadap kondisi bersih; $\Delta$F1 pada laporan ini mengikuti semangat yang sama. Engstrom dkk.~\cite{engstrom2019exploring} menunjukkan bahwa rotasi dan translasi kecil saja sudah cukup untuk menurunkan akurasi CNN secara signifikan, dan augmentasi hanya mengurangi sebagian masalah tersebut. Azulay dan Weiss~\cite{azulay2019why} menjelaskan bahwa invariansi CNN terhadap transformasi kecil tidak dijamin oleh arsitektur; invariansi hanya dipelajari untuk transformasi yang lazim pada data latih. Geirhos dkk.~\cite{geirhos2019imagenet} menunjukkan bahwa CNN ImageNet cenderung mengandalkan tekstur, yang relevan untuk memahami mengapa gangguan yang mempertahankan tekstur lokal (misalnya kecerahan) berdampak relatif kecil.
+
+\textit{Augmentasi data.} Survei Shorten dan Khoshgoftaar~\cite{shorten2019survey} mengelompokkan augmentasi menjadi transformasi geometris (misalnya rotasi) dan fotometrik/filter (misalnya kecerahan dan blur), serta menekankan bahwa manfaatnya bergantung pada kesesuaian transformasi dengan variasi yang benar-benar muncul saat pengujian.
+
+%=====================================================================
+\section{Metode}
+\subsection{Dataset dan Split}
+Data diambil dari \texttt{torchvision.datasets.CIFAR10} (10 kelas, 32$\times$32). Untuk setiap kelas, indeks pada split train resmi diurutkan, lalu diacak dengan \texttt{np.random.default\_rng(2026+class\_id)}. Seratus indeks pertama menjadi train penuh, 50 berikutnya menjadi validation, dan 25 indeks pertama dari train penuh menjadi train terbatas. Split test resmi diproses dengan cara yang sama memakai seed $3026+\textit{class\_id}$, dan 100 indeks pertama per kelas diambil. Pemeriksaan otomatis memastikan train dan validation tidak beririsan, split train dan test resmi tidak tercampur, serta split yang dibangkitkan ulang identik dengan \texttt{split\_manifest.csv} (Tabel~\ref{tab:split}).
+
+\begin{table}[t]
+\caption{Jumlah sampel per split dan kelas}
+\label{tab:split}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lcccc}
+\toprule
+ & Train penuh & Train terbatas & Validation & Test \\
+\midrule
+Per kelas (10 kelas) & 100 & 25 & 50 & 100 \\
+Total & 1000 & 250 & 500 & 1000 \\
+Dipakai oleh & E3, E4 & E1, E2 & semua & semua \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Preprocessing dan Augmentasi}
+Setiap citra dikonversi ke RGB dan ke tensor dengan rentang 0--1, lalu di-resize langsung ke 160$\times$160 (bilinear, \texttt{antialias=True}) dan dinormalisasi dengan mean/std ImageNet. Tidak ada crop, flip, atau operasi lain. Augmentasi dibuat \emph{offline}, satu versi tetap per citra train, memakai generator \texttt{default\_rng(2026+original\_index)}. Kedua operasi kartu diterapkan berurutan setelah resize dan sebelum normalisasi: Gaussian blur (kernel 5, $\sigma\sim U(0.3,1.0)$), lalu rotasi ($\theta\sim U(-10^\circ,10^\circ)$, bilinear, \textit{fill}=0). Parameter per sampel disimpan pada metadata cache (\texttt{aug\_params.csv}). Spesifikasi tidak merinci apakah kedua operasi diterapkan bersamaan; pilihan ini dicatat di README.
+
+\subsection{Ekstraksi Fitur}
+ResNet-18 dengan bobot \texttt{IMAGENET1K\_V1} dimuat, lapisan \texttt{fc} diganti identitas, dan semua parameter dibekukan. Ekstraksi berjalan dalam \texttt{model.eval()} dan \texttt{torch.inference\_mode()}, sehingga BatchNorm memakai statistik ImageNet. Vektor 512 dimensi setelah global average pooling disimpan sebagai float32 di Google Drive dalam chunk maksimum 250 citra. Ada sepuluh cache: train bersih, train augmentasi, validation bersih, test bersih, dan enam test terganggu (total 9500 citra). Beberapa sampel diekstrak ulang dan dibandingkan dengan isi cache sebagai uji konsistensi.
+
+\subsection{Training Linear Head dan Fairness}
+Konfigurasi training mengikuti Tabel~\ref{tab:config}; tidak ada pencarian hyperparameter. Untuk setiap seed, satu head awal $\mathrm{Linear}(512,10)$ dibuat setelah seed di-reset, \texttt{state\_dict}-nya disimpan, lalu dimuat ulang untuk E1--E4. Dengan begitu, keempat eksperimen dalam satu seed berangkat dari bobot yang identik. Urutan shuffle memakai generator terpisah dengan seed $\textit{training\_seed}+1000$. Pada E2 dan E4, setiap batch berisi pasangan fitur bersih dan fitur augmentasi dari \texttt{original\_index} yang sama, dengan satu langkah optimizer per batch:
+\begin{equation}
+\mathcal{L} = 0.5\,\mathrm{CE}(\mathbf{z}_\mathrm{clean}, y) + 0.5\,\mathrm{CE}(\mathbf{z}_\mathrm{aug}, y).
+\end{equation}
+Checkpoint dipilih dari macro-F1 validation \emph{bersih} tertinggi; bila seri, epoch yang lebih awal dipilih. Test tidak dipakai untuk keputusan apa pun.
+
+\begin{table}[t]
+\caption{Konfigurasi model dan training (kartu K05)}
+\label{tab:config}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{ll}
+\toprule
+Backbone / bobot & ResNet-18 / \texttt{IMAGENET1K\_V1}, beku \\
+Resolusi masukan & 160$\times$160 \\
+Layer yang dilatih & Linear(512, 10) \\
+Augmentasi training & blur + rotasi (offline, 1 versi/citra) \\
+Loss & CrossEntropy; E2/E4: Persamaan (1) \\
+Optimizer & Adam, lr $10^{-3}$, weight decay 0 \\
+Batch / epoch & 64 / 30, tanpa scheduler \& early stopping \\
+Checkpoint & macro-F1 val bersih maks.\ (seri: epoch awal) \\
+Seed & split 2026; training 11, 22, 33; shuffle seed+1000 \\
+Platform & Google Colab (gratis), PyTorch + torchvision \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Uji Ketahanan dan Metrik}
+Ke-12 checkpoint dievaluasi pada tujuh kondisi test: bersih, gelap ringan/sedang (faktor kecerahan 0.8/0.6), blur ringan/sedang (kernel 5, $\sigma$=0.6/1.2), dan rotasi ringan/sedang (+10$^\circ$/+20$^\circ$, \textit{fill}=0). Setiap kondisi hanya berisi satu gangguan yang diterapkan pada citra bersih yang sudah di-resize, dengan label dan \texttt{sample\_id} yang sama. Metrik yang dipakai adalah accuracy, macro-precision, macro-recall, dan macro-F1 (scikit-learn, \texttt{labels=range(10)}, \texttt{zero\_division=0}), dilaporkan per seed serta sebagai mean $\pm$ sample standard deviation (\texttt{ddof=1}). Ketahanan diukur dengan $\Delta\mathrm{F1}=\mathrm{F1}_\mathrm{bersih}-\mathrm{F1}_\mathrm{terganggu}$, dihitung per seed. Karena test seimbang (100 per kelas), macro-recall selalu sama dengan accuracy.
+
+\subsection{Reproducibility}
+Notebook memiliki mode \texttt{TRAIN} dan \texttt{VERIFY}. Mode \texttt{VERIFY} membangkitkan ulang split dan membandingkannya dengan manifest. Mode ini juga memuat cache dan checkpoint, menghitung ulang prediksi dan metrik tanpa training, mencocokkannya dengan \texttt{predictions.csv} dan \texttt{metrics.csv}, serta memeriksa \texttt{checksums.sha256}. Mode \texttt{VERIFY} berhasil pada seluruh 84 baris metrik. Linear head dilatih di CPU agar deterministik.
+
+%=====================================================================
+\section{Hasil}
+\subsection{Test Bersih}
+Tabel~\ref{tab:clean} merangkum hasil pada test bersih. Menambah data dari 250 ke 1000 citra menaikkan macro-F1 dari 77.21 menjadi 82.88\% (tanpa augmentasi) dan dari 76.59 menjadi 81.94\% (dengan augmentasi). Variasi antar-seed juga mengecil, dengan std 1.77 menjadi 0.76\pp. Augmentasi menurunkan macro-F1 bersih sedikit pada kedua ukuran data.
+
+\begin{table*}[t]
+\caption{Hasil test bersih E1--E4 (\%; mean $\pm$ std, 3 seed). Kolom terakhir: macro-F1 per seed 11 / 22 / 33.}
+\label{tab:clean}
+\centering\footnotesize
+\begin{tabular}{lcccccccc}
+\toprule
+Eksp. & $n_\mathrm{train}$ & Augmentasi & Accuracy & Macro-precision & Macro-recall & Macro-F1 & Macro-F1 per seed \\
+\midrule
+\input{tables/tab_clean.tex}
+\end{tabular}
+\end{table*}
+
+\subsection{Ketahanan terhadap Gangguan}
+Tabel~\ref{tab:cond} dan Gambar~\ref{fig:delta} menunjukkan macro-F1 dan $\Delta$F1 pada enam gangguan. Kecerahan dan blur hanya menurunkan macro-F1 sebesar 0.33--5.93\pp{} pada semua eksperimen. Rotasi adalah gangguan yang paling merusak: tanpa augmentasi, $\Delta$F1 mencapai 25.31/40.02\pp{} (E1) dan 28.93/48.60\pp{} (E3) untuk rotasi ringan/sedang. Augmentasi menurunkan $\Delta$F1 rotasi menjadi 13.86/26.19\pp{} (E2) dan 10.77/28.26\pp{} (E4). Rata-rata macro-F1 pada enam gangguan adalah 64.33 (E1), 68.51 (E2), 68.50 (E3), dan 74.16\% (E4). % sumber: rata-rata kolom gangguan Tabel IV
+Dengan kata lain, E2 (250 citra + augmentasi) setara dengan E3 (1000 citra bersih) secara rata-rata, meskipun keunggulan E2 hanya datang dari kondisi rotasi.
+
+\begin{table*}[t]
+\caption{Macro-F1 (\%) pada tujuh kondisi test dan $\Delta$F1 (pp); mean $\pm$ std atas 3 seed}
+\label{tab:cond}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lccccccc}
+\toprule
+Eksp. & Bersih & Gelap ringan & Gelap sedang & Blur ringan & Blur sedang & Rotasi ringan & Rotasi sedang \\
+\midrule
+\input{tables/tab_conditions.tex}
+\end{tabular}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_delta_f1.png}
+\caption{$\Delta$F1 per gangguan (mean $\pm$ std, 3 seed). Nilai lebih tinggi berarti penurunan lebih besar.}
+\label{fig:delta}
+\end{figure}
+
+\subsection{Dinamika Training}
+Gambar~\ref{fig:curves} memperlihatkan training loss dan macro-F1 validation. Dengan 1000 citra, macro-F1 validation mendatar di sekitar 80--81\% setelah kira-kira enam epoch. Dengan 250 citra, kurva naik lebih lambat dan mendatar di sekitar 73--74\% setelah kira-kira sepuluh epoch. Loss E2/E4 tetap lebih tinggi daripada E1/E3 karena setengah loss berasal dari citra augmentasi yang lebih sulit. Tidak terlihat gejala overfitting yang menurunkan macro-F1 validation secara tajam. Epoch terbaik berkisar 11--28 (\texttt{experiment\_manifest.csv}). % sumber: experiment_manifest.csv (terverifikasi)
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{fig_training_curves.png}
+\caption{Training loss (kiri) dan macro-F1 validation bersih (kanan) per epoch; garis = mean, area = $\pm$ std atas 3 seed.}
+\label{fig:curves}
+\end{figure}
+
+\subsection{Konsistensi Antar-Seed}
+Tabel~\ref{tab:cons} menyajikan selisih berpasangan per seed. Efek data (E3$-$E1, E4$-$E2) positif pada ketiga seed di hampir semua kondisi; satu-satunya pengecualian adalah E3$-$E1 pada rotasi sedang ($-2.91$\pp, positif hanya pada 1/3 seed). Efek augmentasi pada rotasi positif pada ketiga seed untuk kedua ukuran data. Efek augmentasi pada test bersih negatif pada ketiga seed. Sebaliknya, efek augmentasi tidak konsisten arahnya pada blur ringan (kedua ukuran data) serta pada gelap ringan dan blur sedang di 250 citra.
+
+\begin{table*}[t]
+\caption{Selisih macro-F1 berpasangan (pp; mean atas 3 seed) dan jumlah seed dengan selisih positif}
+\label{tab:cons}
+\centering\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{llccccccc}
+\toprule
+Selisih & Arti & Bersih & Gelap ringan & Gelap sedang & Blur ringan & Blur sedang & Rotasi ringan & Rotasi sedang \\
+\midrule
+\input{tables/tab_consistency.tex}
+\end{tabular}
+\end{table*}
+
+\subsection{Analisis Kesalahan}
+Gambar~\ref{fig:cm} menunjukkan confusion matrix E3 dan E4 (seed 11, test bersih). Dijumlahkan atas tiga seed, pasangan yang paling sering tertukar pada data terbatas adalah horse$\rightarrow$deer (72 dari 300 citra horse pada E1, 75 pada E2), diikuti dog$\rightarrow$cat, automobile$\rightarrow$truck, cat$\rightarrow$dog, dan bird$\rightarrow$frog. % sumber: figures/tables/table7_top_confusions_clean.csv
+Pada E3/E4, horse$\rightarrow$deer turun menjadi 43/45, tetapi dog$\rightarrow$cat tetap tinggi (47/46).
+
+Pada rotasi, macro-precision jauh lebih tinggi daripada macro-recall. Untuk E3 pada rotasi sedang, keduanya bernilai 59.25\% dan 34.97\%. Pola ini muncul karena prediksi menumpuk pada satu kelas: rata-rata 576 dari 1000 citra rotasi sedang diprediksi sebagai bird. Akibatnya, recall bird mencapai 95.7\%, sementara recall frog dan deer hanya 0.7\% dan 5.3\%. % sumber: figures/tables/table8_per_class_pred_recall.csv (terverifikasi)
+Dengan augmentasi (E4), jumlah prediksi bird turun menjadi 216.7. Gambar~\ref{fig:first12} memperlihatkan 12 sampel test pertama pada ketujuh kondisi, dan Gambar~\ref{fig:wrong} memperlihatkan contoh kesalahan pada test bersih.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.82\textwidth]{fig_confusion_E3_E4_seed11.png}
+\caption{Confusion matrix E3 (kiri) dan E4 (kanan) pada test bersih, seed 11.}
+\label{fig:cm}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=\textwidth]{fig_first12_test_compact.png}
+\caption{Dua belas sampel test pertama (kolom) pada tujuh kondisi (baris), E4 seed 11. Baris teratas memuat label; teks di atas tiap citra adalah prediksi (hijau = benar, merah = salah).}
+\label{fig:first12}
+\end{figure*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.9\textwidth]{fig_misclassified.png}
+\caption{Enam contoh kesalahan prediksi pertama (E4, seed 11, test bersih) beserta probabilitas kelas prediksi.}
+\label{fig:wrong}
+\end{figure*}
+
+%=====================================================================
+\section{Diskusi}
+\textit{Dampak pengurangan data (P1).} Memangkas data dari 1000 ke 250 citra menurunkan macro-F1 bersih sebesar 5.68\pp{} (tanpa augmentasi) dan 5.35\pp{} (dengan augmentasi), konsisten pada ketiga seed. Std antar-seed juga lebih besar pada data terbatas, karena dengan 25 citra per kelas, bobot awal dan urutan batch lebih menentukan batas keputusan. Fitur ImageNet beku tetap cukup informatif: 250 citra sudah mencapai sekitar 93\% dari macro-F1 1000 citra. Hal ini sejalan dengan temuan bahwa fitur off-the-shelf merupakan baseline yang kuat~\cite{donahue2014decaf,razavian2014cnn}. Menambah data tegak tidak membantu rotasi sedang: $\Delta$F1 E3 lebih besar daripada E1.
+
+\textit{Augmentasi pada test bersih (P2).} Augmentasi tidak meningkatkan macro-F1 bersih; selisihnya $-0.62$\pp{} (E2$-$E1) dan $-0.94$\pp{} (E4$-$E3), negatif pada ketiga seed. Penurunan ini kecil dibandingkan std antar-seed, dan kami tidak mengklaim signifikansi statistik. Penjelasan yang masuk akal adalah bahwa setengah loss dialokasikan untuk citra yang bergeser dari distribusi test bersih, sehingga head menjadi kompromi antara kedua distribusi.
+
+\textit{Gangguan sejenis (P3).} Untuk rotasi, augmentasi sangat membantu: +10.83/+13.22\pp{} pada 250 citra dan +17.22/+19.40\pp{} pada 1000 citra, positif pada semua seed. Manfaat ini juga muncul pada rotasi 20$^\circ$, di luar rentang augmentasi $\pm10^\circ$. Temuan ini konsisten dengan~\cite{engstrom2019exploring,azulay2019why}: fitur CNN tidak invarian terhadap rotasi, sehingga head perlu melihat fitur citra yang berotasi, termasuk sudut hitam akibat \textit{fill}=0, agar dapat memetakannya ke kelas yang benar. Tanpa paparan ini, fitur citra berotasi jatuh ke wilayah ruang fitur yang dipetakan ke satu kelas (bird). Untuk blur, efek augmentasi kecil (paling besar 0.71\pp{} secara absolut). Arahnya juga tidak konsisten, kecuali blur sedang pada 1000 citra (+0.29\pp, 3/3 seed). Penyebabnya, blur memang hampir tidak merusak ($\Delta$F1 $\le$3.43\pp). Citra CIFAR-10 diperbesar lima kali (32$\rightarrow$160) dengan interpolasi bilinear yang sudah bersifat low-pass, sehingga $\sigma=1.2$ piksel pada 160$\times$160 setara dengan hanya $\approx$0.24 piksel pada resolusi asli. Akibatnya, ruang perbaikan untuk blur sangat sempit.
+
+\textit{Transfer ke gangguan lain (P4).} Manfaat augmentasi tidak berpindah ke kecerahan. Pada 250 citra, selisihnya kecil (+0.52/+0.84\pp) dengan arah yang tidak sepenuhnya konsisten. Pada 1000 citra, selisihnya negatif pada ketiga seed ($-1.19$/$-1.15$\pp). Namun, $\Delta$F1 kecerahan E4 (1.53/4.10\pp) hampir sama dengan E3 (1.28/3.89\pp). Jadi penurunan tersebut lebih mencerminkan biaya augmentasi pada akurasi bersih yang terbawa ke kondisi gelap, bukan kerentanan baru. Kecerahan sendiri relatif tidak merusak, sejalan dengan~\cite{dodge2016understanding,geirhos2019imagenet}: skala intensitas global mempertahankan tekstur dan struktur lokal.
+
+\textit{Kelas yang tertukar (P5).} Kesalahan terbanyak terjadi pada pasangan yang mirip secara visual pada resolusi rendah: hewan berkaki empat dengan latar alam (horse/deer, dog/cat) dan kendaraan darat (automobile/truck). Tambahan data mengurangi horse$\rightarrow$deer, tetapi tidak dog$\leftrightarrow$cat. Ini mengisyaratkan bahwa pemisahan dog/cat dibatasi oleh fitur beku, bukan oleh jumlah sampel.
+
+\textit{Konsistensi antar-seed (P6).} Arah efek data dan efek augmentasi pada rotasi serta test bersih konsisten pada ketiga seed (Tabel~\ref{tab:cons}). Efek augmentasi pada blur ringan, serta pada gelap ringan dan blur sedang di 250 citra, berubah arah antar-seed, sehingga tidak dapat disimpulkan. Efek data pada rotasi sedang tanpa augmentasi (E3$-$E1) juga tidak konsisten. Dengan hanya tiga seed, mean $\pm$ std tidak cukup untuk klaim signifikansi statistik.
+
+%=====================================================================
+\section{Keterbatasan}
+\textit{Backbone beku (P7).} Hanya head linear yang beradaptasi, sehingga invariansi yang tidak dimiliki fitur ImageNet (misalnya terhadap rotasi) tidak dapat dipelajari di tingkat representasi. Fine-tuning mungkin memberi hasil berbeda. \textit{Subset kecil.} Test berisi 100 citra per kelas, sehingga satu citra setara 0.1\pp{} accuracy. Tiga seed juga terlalu sedikit untuk estimasi variansi yang andal, dan split hanya satu. \textit{Gangguan sintetis.} Setiap gangguan memakai satu nilai parameter tetap. Rotasi hanya ke satu arah dan selalu disertai sudut hitam (\textit{fill}=0), sehingga efek rotasi tidak dapat dipisahkan dari artefak sudut tersebut. Gangguan nyata (noise sensor, kompresi, kombinasi gangguan) tidak diuji~\cite{hendrycks2019benchmarking}. \textit{Lain-lain.} Upsampling 32$\rightarrow$160 menciptakan pergeseran domain terhadap ImageNet. Kebijakan augmentasi (blur dan rotasi diterapkan bersamaan) adalah interpretasi atas spesifikasi. Analisis kelas dominan bersifat deskriptif.
+
+%=====================================================================
+\section{Kesimpulan}
+Pada ResNet-18 beku dengan linear head, jumlah data adalah faktor utama kinerja bersih: 1000 citra lebih baik 5.68\pp{} daripada 250 citra dan lebih stabil antar-seed. Augmentasi blur dan rotasi offline sedikit menurunkan kinerja bersih, tetapi meningkatkan ketahanan terhadap rotasi secara besar dan konsisten, bahkan di luar rentang sudut yang dilatih. Manfaatnya pada blur dapat diabaikan karena blur sudah hampir tidak merusak pada citra yang diperbesar, dan manfaat itu tidak berpindah ke gangguan kecerahan. Jadi augmentasi efektif hanya untuk jenis gangguan yang belum ditoleransi oleh fitur beku. Pekerjaan lanjutan dapat menguji fine-tuning sebagian backbone, rotasi dua arah tanpa artefak sudut, dan lebih banyak seed serta split.
+
+%=====================================================================
+\begin{thebibliography}{99}
+\bibitem{pan2010survey} S. J. Pan and Q. Yang, ``A survey on transfer learning,'' \textit{IEEE Trans. Knowl. Data Eng.}, vol. 22, no. 10, pp. 1345--1359, 2010.
+\bibitem{yosinski2014transferable} J. Yosinski, J. Clune, Y. Bengio, and H. Lipson, ``How transferable are features in deep neural networks?'' in \textit{Adv. Neural Inf. Process. Syst. (NeurIPS)}, 2014, pp. 3320--3328.
+\bibitem{donahue2014decaf} J. Donahue, Y. Jia, O. Vinyals, J. Hoffman, N. Zhang, E. Tzeng, and T. Darrell, ``DeCAF: A deep convolutional activation feature for generic visual recognition,'' in \textit{Proc. Int. Conf. Mach. Learn. (ICML)}, 2014, pp. 647--655.
+\bibitem{razavian2014cnn} A. S. Razavian, H. Azizpour, J. Sullivan, and S. Carlsson, ``CNN features off-the-shelf: An astounding baseline for recognition,'' in \textit{Proc. IEEE Conf. Comput. Vis. Pattern Recognit. Workshops (CVPRW)}, 2014, pp. 806--813.
+\bibitem{kornblith2019better} S. Kornblith, J. Shlens, and Q. V. Le, ``Do better ImageNet models transfer better?'' in \textit{Proc. IEEE/CVF Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2019, pp. 2661--2671.
+\bibitem{he2016deep} K. He, X. Zhang, S. Ren, and J. Sun, ``Deep residual learning for image recognition,'' in \textit{Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2016, pp. 770--778.
+\bibitem{deng2009imagenet} J. Deng, W. Dong, R. Socher, L.-J. Li, K. Li, and L. Fei-Fei, ``ImageNet: A large-scale hierarchical image database,'' in \textit{Proc. IEEE Conf. Comput. Vis. Pattern Recognit. (CVPR)}, 2009, pp. 248--255.
+\bibitem{krizhevsky2009learning} A. Krizhevsky, ``Learning multiple layers of features from tiny images,'' Univ. Toronto, Tech. Rep., 2009.
+\bibitem{hendrycks2019benchmarking} D. Hendrycks and T. Dietterich, ``Benchmarking neural network robustness to common corruptions and perturbations,'' in \textit{Proc. Int. Conf. Learn. Represent. (ICLR)}, 2019.
+\bibitem{dodge2016understanding} S. Dodge and L. Karam, ``Understanding how image quality affects deep neural networks,'' in \textit{Proc. 8th Int. Conf. Quality Multimedia Experience (QoMEX)}, 2016, pp. 1--6.
+\bibitem{engstrom2019exploring} L. Engstrom, B. Tran, D. Tsipras, L. Schmidt, and A. Madry, ``Exploring the landscape of spatial robustness,'' in \textit{Proc. Int. Conf. Mach. Learn. (ICML)}, 2019, pp. 1802--1811.
+\bibitem{azulay2019why} A. Azulay and Y. Weiss, ``Why do deep convolutional networks generalize so poorly to small image transformations?'' \textit{J. Mach. Learn. Res.}, vol. 20, no. 184, pp. 1--25, 2019.
+\bibitem{geirhos2019imagenet} R. Geirhos, P. Rubisch, C. Michaelis, M. Bethge, F. A. Wichmann, and W. Brendel, ``ImageNet-trained CNNs are biased towards texture; increasing shape bias improves accuracy and robustness,'' in \textit{Proc. Int. Conf. Learn. Represent. (ICLR)}, 2019.
+\bibitem{shorten2019survey} C. Shorten and T. M. Khoshgoftaar, ``A survey on image data augmentation for deep learning,'' \textit{J. Big Data}, vol. 6, no. 1, Art. no. 60, 2019.
+\end{thebibliography}
+
+\end{document}

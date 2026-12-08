@@ -1,0 +1,6 @@
+_local_drive/
+__pycache__/
+.DS_Store
+*.zip
+report/figures/
+report/*.pdf
